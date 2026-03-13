@@ -28,7 +28,20 @@ class ElementNotFoundError(Exception):
     pass
 
 
+def _activate_target_app() -> None:
+    """Bring WSO2 Integrator to front before taking screenshots."""
+    try:
+        subprocess.run(
+            ['osascript', '-e', 'activate application "WSO2 Integrator"'],
+            timeout=5, capture_output=True,
+        )
+        time.sleep(0.3)
+    except Exception:
+        pass
+
+
 def _screenshot() -> Image.Image:
+    _activate_target_app()
     shot = pyautogui.screenshot()
     if shot is None or shot.width < 100:
         raise PermissionError(
@@ -102,7 +115,10 @@ def execute_single_action(action: dict[str, Any]) -> None:
         pyautogui.click(x, y)
         time.sleep(0.3)
         pyautogui.hotkey("command", "a")
-        pyautogui.typewrite(value, interval=0.05)
+        # Use clipboard paste for full character support (spaces, /, etc.)
+        import subprocess as _sp
+        _sp.run(["pbcopy"], input=value.encode(), check=True)
+        pyautogui.hotkey("command", "v")
         time.sleep(1.0)
         entry = {
             "action": "type",
@@ -142,6 +158,7 @@ def execute_single_action(action: dict[str, Any]) -> None:
         entry = {
             "action": "shell",
             "command": command,
+            "wait": wait,
             "timestamp": datetime.now().isoformat(),
         }
         _log_action(entry)
@@ -149,11 +166,13 @@ def execute_single_action(action: dict[str, Any]) -> None:
 
     elif action_type == "hotkey":
         keys = action.get("keys", [])
+        wait = action.get("wait", 1.0)
         pyautogui.hotkey(*keys)
-        time.sleep(1.0)
+        time.sleep(wait)
         entry = {
             "action": "hotkey",
             "keys": keys,
+            "wait": wait,
             "timestamp": datetime.now().isoformat(),
         }
         _log_action(entry)

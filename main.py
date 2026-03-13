@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-main.py — Single-phase automation with recording:
-  Start recording → detect & execute all steps → stop recording → close WSO2
+main.py — Detect & execute all workflow steps, then generate a standalone
+replay script that records the screen when run.
 
 Usage:
   uv run python main.py
@@ -18,7 +18,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from src import recorder, runner, generator
+from src import runner, generator
 from workflows.wso2_workflow import WSO2_WORKFLOW
 
 LOG_PATH = Path("logs/run_log.json")
@@ -54,41 +54,34 @@ def _close_wso2() -> None:
 
 def run_workflow(workflow: list[dict]) -> list[dict]:
     """
-    Execute all workflow steps with screen recording running throughout.
-    Recording starts before the first PyAutoGUI action and stops after the last.
+    Execute all workflow steps via OCR detection + PyAutoGUI.
+    No recording — recording happens in the generated replay script.
     """
     print("\n" + "=" * 60)
-    print("  Executing workflow (with screen recording)")
+    print("  Executing workflow (detecting & acting)")
     print("=" * 60)
 
     _clear_log()
 
-    # Start recording before any actions
-    recorder.start("full_workflow")
+    for i, action in enumerate(workflow):
+        step = _step_name(i, action)
+        print(f"\n── Step {i + 1}/{len(workflow)}: {step} ──")
 
-    try:
-        for i, action in enumerate(workflow):
-            step = _step_name(i, action)
-            print(f"\n── Step {i + 1}/{len(workflow)}: {step} ──")
+        try:
             runner.execute_single_action(action)
-    except runner.ElementNotFoundError as e:
-        print(f"[ERROR] {e}", file=sys.stderr)
-        recorder.stop()
-        _close_wso2()
-        sys.exit(1)
-    except Exception as e:
-        print(f"[ERROR] Unexpected error on step {i + 1}: {e}", file=sys.stderr)
-        recorder.stop()
-        _close_wso2()
-        sys.exit(1)
-
-    # Stop recording after all actions complete
-    recorder.stop()
+        except runner.ElementNotFoundError as e:
+            print(f"[ERROR] {e}", file=sys.stderr)
+            _close_wso2()
+            sys.exit(1)
+        except Exception as e:
+            print(f"[ERROR] Unexpected error on step {i + 1}: {e}", file=sys.stderr)
+            _close_wso2()
+            sys.exit(1)
 
     with LOG_PATH.open() as f:
         run_log = json.load(f)
 
-    print("\n  Workflow complete — recording saved.")
+    print("\n  Workflow complete — all steps executed.")
     return run_log
 
 
@@ -99,13 +92,14 @@ def main() -> None:
 
     workflow = WSO2_WORKFLOW
 
-    # Execute all steps with recording
+    # Execute all steps (detect + act, no recording)
     run_log = run_workflow(workflow)
 
-    # Generate static replay script
+    # Generate standalone replay script with built-in recording
     try:
         script_path = generator.write(log=run_log)
         print(f"\n[main] Replay script: {script_path}")
+        print(f"[main] Run it with:  uv run python {script_path}")
     except Exception as e:
         print(f"[WARNING] Could not generate script: {e}", file=sys.stderr)
 

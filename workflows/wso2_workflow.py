@@ -20,20 +20,47 @@ WSO2_WORKFLOW = [
         "command": 'open "$HOME/Applications/WSO2 Integrator.app"',
         "wait": 8,
     },
-    # Step 2: Click "Create" button to open project creation form
+    # Step 2: Bring WSO2 to foreground and maximize window
+    {
+        "action": "shell",
+        "command": (
+            "osascript"
+            " -e 'tell application \"WSO2 Integrator\" to activate'"
+            " -e 'delay 1'"
+            " -e 'tell application \"Finder\" to set _b to bounds of window of desktop'"
+            " -e 'tell application \"System Events\" to tell process \"WSO2 Integrator\"'"
+            " -e '  set position of window 1 to {0, 25}'"
+            " -e '  set size of window 1 to {item 3 of _b, (item 4 of _b) - 25}'"
+            " -e 'end tell'"
+        ),
+        "wait": 2,
+    },
+    # Step 3: Click "Create" button
     {
         "action": "click",
         "target": "Create",
         "timeout": 25,
     },
-    # Step 3: Type project name into the Integration Name field
+    # Step 4: Type "Project1" into Integration Name field
     {
         "action": "type",
         "field_target": "Enter an integration name",
-        "value": "project1",
+        "value": "Project1",
+        "timeout": 15,
+    },
+    # Step 5: Click "Browse" to open folder picker
+    {
+        "action": "click",
+        "target": "Browse",
         "timeout": 10,
     },
-    # Step 4: Click "Create Integration" to submit
+    # Step 6: Click "Open" in the file dialog
+    {
+        "action": "click",
+        "target": "Open",
+        "timeout": 10,
+    },
+    # Step 7: Click "Create Integration" to submit
     {
         "action": "click",
         "target": "Create Integration",
