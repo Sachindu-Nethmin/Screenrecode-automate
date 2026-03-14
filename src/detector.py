@@ -1,5 +1,5 @@
 """
-detector.py — UI element detection via EasyOCR (primary) + Gemini Vision (fallback).
+detector.py — UI element detection via EasyOCR (primary) + Ollama Vision (fallback).
 """
 from __future__ import annotations
 
@@ -141,34 +141,26 @@ def _find_multi_word(results, target_words: list[str]) -> tuple[Optional[list], 
     return None, 0.0
 
 
-# ── Gemini Vision (fallback for non-text / icon elements) ──────────────────
+# ── Ollama Vision (fallback for non-text / icon elements) ──────────────────
 
-_gemini_model = None
+def find_by_ollama(screenshot: Image.Image, target: str) -> Optional[DetectionResult]:
+    """Ask Ollama Vision to locate the element. Returns logical-pixel coords."""
+    import base64
+    import json
+    import urllib.request
 
-
-def _get_gemini_model():
-    global _gemini_model
-    if _gemini_model is None:
-        from google import genai
-        from dotenv import load_dotenv
-        load_dotenv()
-        api_key = os.getenv("GEMINI_API_KEY")
-        if not api_key:
-            raise EnvironmentError("GEMINI_API_KEY not set in .env")
-        _gemini_model = genai.Client(api_key=api_key)
-    return _gemini_model
-
-
-def find_by_gemini(screenshot: Image.Image, target: str) -> Optional[DetectionResult]:
-    """Ask Gemini Vision to locate the element. Returns logical-pixel coords."""
-    model = _get_gemini_model()
     scale = _get_scale_factor(screenshot)
 
     buf = io.BytesIO()
     screenshot.save(buf, format="PNG")
-    img_bytes = buf.getvalue()
+    img_b64 = base64.b64encode(buf.getvalue()).decode()
 
-    from google.genai import types as genai_types
+    from dotenv import load_dotenv
+    load_dotenv()
+    model = os.getenv("OLLAMA_MODEL", "qwen2.5-vl")
+    host = os.getenv("OLLAMA_HOST", "http://localhost:11434")
+    print(f"[detector] Sending screenshot to Ollama ({model})...")
+
     prompt = (
         f"Look at this screenshot. Find the UI element labeled '{target}'. "
         "Reply with ONLY two integers on a single line: the x pixel coordinate "
@@ -176,16 +168,23 @@ def find_by_gemini(screenshot: Image.Image, target: str) -> Optional[DetectionRe
         "If you cannot find the element, reply with: NOT_FOUND"
     )
 
+    payload = json.dumps({
+        "model": model,
+        "prompt": prompt,
+        "images": [img_b64],
+        "stream": False,
+    }).encode()
+
     try:
-        response = model.models.generate_content(
-            model="gemini-2.5-flash-lite",
-            contents=[
-                prompt,
-                genai_types.Part.from_bytes(data=img_bytes, mime_type="image/png"),
-            ],
+        req = urllib.request.Request(
+            f"{host}/api/generate",
+            data=payload,
+            headers={"Content-Type": "application/json"},
         )
-        text = response.text.strip()
-        if text == "NOT_FOUND":
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            data = json.loads(resp.read())
+        text = data.get("response", "").strip()
+        if not text or text == "NOT_FOUND":
             return None
         parts = text.split(",")
         if len(parts) != 2:
@@ -194,23 +193,23 @@ def find_by_gemini(screenshot: Image.Image, target: str) -> Optional[DetectionRe
         px_y = int(parts[1].strip())
         cx = int(px_x / scale)
         cy = int(px_y / scale)
-        print(f"[detector] Gemini found '{target}' at ({cx}, {cy})")
-        return DetectionResult(center=(cx, cy), confidence=0.75, method="gemini")
+        print(f"[detector] Ollama found '{target}' at ({cx}, {cy})")
+        return DetectionResult(center=(cx, cy), confidence=0.75, method="ollama")
     except Exception as e:
-        print(f"[detector] Gemini error: {e}")
+        print(f"[detector] Ollama vision error: {e}")
         return None
 
 
-# ── Public API: OCR first, Gemini fallback ─────────────────────────────────
+# ── Public API: OCR first, Ollama Vision fallback ──────────────────────────
 
 def find(screenshot: Image.Image, target: str) -> Optional[DetectionResult]:
     """
     Find a UI element on screen.
-    Strategy: try EasyOCR first (accurate, local, free), fall back to Gemini Vision.
+    Strategy: try EasyOCR first (accurate, local, free), fall back to Ollama Vision.
     """
     result = find_by_ocr(screenshot, target)
     if result is not None:
         return result
 
-    print(f"[detector] OCR miss, trying Gemini for '{target}'...")
-    return find_by_gemini(screenshot, target)
+    print(f"[detector] OCR miss, trying Ollama vision for '{target}'...")
+    return find_by_ollama(screenshot, target)

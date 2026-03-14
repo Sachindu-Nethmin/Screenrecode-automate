@@ -16,23 +16,38 @@ from PIL import Image
 from src import detector
 
 pyautogui.FAILSAFE = True  # Move mouse to top-left corner to abort
+pyautogui.PAUSE = 0.3        # 0.3s pause after every pyautogui call
+pyautogui.MINIMUM_DURATION = 0.3   # minimum time for mouse moves
 
 DEFAULT_TIMEOUT = 10.0   # seconds to wait for an element before raising
 MAX_RETRIES = 3
 RETRY_DELAY = 2.0
 
-LOG_PATH = Path(__file__).parent.parent / "logs" / "run_log.json"
+_log_path = Path(__file__).parent.parent / "logs" / "run_log.json"
+_target_app: str = "WSO2 Integrator"
 
 
 class ElementNotFoundError(Exception):
     pass
 
 
+def set_log_path(path: str | Path) -> None:
+    """Redirect action logs to a custom path."""
+    global _log_path
+    _log_path = Path(path)
+
+
+def set_target_app(name: str) -> None:
+    """Set the app name used by _activate_target_app()."""
+    global _target_app
+    _target_app = name
+
+
 def _activate_target_app() -> None:
-    """Bring WSO2 Integrator to front before taking screenshots."""
+    """Bring the target app to front before taking screenshots."""
     try:
         subprocess.run(
-            ['osascript', '-e', 'activate application "WSO2 Integrator"'],
+            ['osascript', '-e', f'activate application "{_target_app}"'],
             timeout=5, capture_output=True,
         )
         time.sleep(0.3)
@@ -74,14 +89,14 @@ def _find_element(target: str, timeout: float) -> tuple[int, int]:
 
 
 def _log_action(entry: dict[str, Any]) -> None:
-    LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    if LOG_PATH.exists():
-        with LOG_PATH.open() as f:
+    _log_path.parent.mkdir(parents=True, exist_ok=True)
+    if _log_path.exists():
+        with _log_path.open() as f:
             log = json.load(f)
     else:
         log = []
     log.append(entry)
-    with LOG_PATH.open("w") as f:
+    with _log_path.open("w") as f:
         json.dump(log, f, indent=2)
 
 
@@ -96,7 +111,7 @@ def execute_single_action(action: dict[str, Any]) -> None:
 
     if action_type == "click":
         x, y = _find_element(target, timeout)
-        pyautogui.click(x, y)
+        pyautogui.click(x, y, duration=0.4)
         time.sleep(1.0)
         entry = {
             "action": "click",
@@ -111,9 +126,13 @@ def execute_single_action(action: dict[str, Any]) -> None:
     elif action_type == "type":
         field_target = action.get("field_target", target)
         value = action.get("value", "")
-        x, y = _find_element(field_target, timeout)
-        pyautogui.click(x, y)
-        time.sleep(0.3)
+        try:
+            x, y = _find_element(field_target, timeout)
+            pyautogui.click(x, y, duration=0.4)
+            time.sleep(0.3)
+        except ElementNotFoundError:
+            print(f"[runner] '{field_target}' not found on screen — typing into focused field")
+            x, y = pyautogui.position()
         pyautogui.hotkey("command", "a")
         # Use clipboard paste for full character support (spaces, /, etc.)
         import subprocess as _sp
@@ -129,7 +148,7 @@ def execute_single_action(action: dict[str, Any]) -> None:
             "timestamp": datetime.now().isoformat(),
         }
         _log_action(entry)
-        print(f"[runner] Typed '{value}' into '{field_target}' at ({x}, {y})")
+        print(f"[runner] Typed '{value}' into '{field_target}'")
 
     elif action_type == "scroll":
         x, y = _find_element(target, timeout)
@@ -193,17 +212,19 @@ def replay_action(entry: dict[str, Any]) -> None:
 
     if action_type == "click":
         target = entry.get("target", "")
-        pyautogui.click(x, y)
+        pyautogui.click(x, y, duration=0.4)
         time.sleep(1.0)
         print(f"[replay] Clicked '{target}' at ({x}, {y})")
 
     elif action_type == "type":
         target = entry.get("target", "")
         value = entry.get("value", "")
-        pyautogui.click(x, y)
+        pyautogui.click(x, y, duration=0.4)
         time.sleep(0.3)
         pyautogui.hotkey("command", "a")
-        pyautogui.typewrite(value, interval=0.05)
+        # Use clipboard paste for full character support (matches execute_single_action)
+        subprocess.run(["pbcopy"], input=value.encode(), check=True)
+        pyautogui.hotkey("command", "v")
         time.sleep(1.0)
         print(f"[replay] Typed '{value}' into '{target}' at ({x}, {y})")
 
