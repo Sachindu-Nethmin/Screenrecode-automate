@@ -108,12 +108,8 @@ def _parse_step(step_text: str, meta: dict[str, str]) -> list[dict]:
     return []
 
 
-def parse(filepath: str | Path) -> list[dict]:
-    """
-    Parse a markdown workflow file into a list of action dicts.
-
-    Returns the same format as WSO2_WORKFLOW in wso2_workflow.py.
-    """
+def _parse_actions(filepath: str | Path) -> tuple[list[dict], dict[str, str]]:
+    """Parse a markdown workflow file into (actions, metadata)."""
     filepath = Path(filepath)
     content = filepath.read_text()
     lines = content.splitlines()
@@ -146,4 +142,23 @@ def parse(filepath: str | Path) -> list[dict]:
                 actions.extend(parsed)
 
     print(f"[parser] Loaded {len(actions)} actions from {filepath.name}")
+    return actions, meta
+
+
+def parse(filepath: str | Path) -> list[dict]:
+    """
+    Parse a markdown workflow file into a list of action dicts.
+
+    Returns the same format as WSO2_WORKFLOW in wso2_workflow.py.
+    """
+    actions, _ = _parse_actions(filepath)
     return actions
+
+
+def parse_with_meta(filepath: str | Path) -> tuple[list[dict], dict[str, str]]:
+    """
+    Parse a markdown workflow file into a list of action dicts and metadata.
+
+    Returns (actions, metadata_dict) where metadata has 'app' and 'app_path' keys.
+    """
+    return _parse_actions(filepath)

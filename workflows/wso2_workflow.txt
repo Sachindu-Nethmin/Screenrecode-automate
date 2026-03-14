@@ -2,6 +2,10 @@ app: WSO2 Integrator
 app_path: $HOME/Applications/WSO2 Integrator.app
 
 Open the app and maximize the window.
-Click on the Create button, then type "Project1" as the integration name.
-Hit Browse, then click Open to confirm the folder.
-Finally click "Create Integration" to finish.
+Click the Create button to open the project creation wizard.
+In the Integration Name field, enter Test3.
+Click Browse to open the folder picker.
+Click wso2mi.
+Click workspace.
+Click Open to confirm the directory.
+Click the Create Integration button to initialize your integration project.

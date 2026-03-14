@@ -1,6 +1,11 @@
 """
 nl_parser.py — Convert a plain text instruction file into structured
-action dicts using Gemini LLM.
+action dicts using an LLM (Gemini or local Ollama).
+
+Configure via .env:
+    LLM_PROVIDER=ollama          # "gemini" (default) or "ollama"
+    OLLAMA_MODEL=llama3.1        # any model you have pulled
+    OLLAMA_HOST=http://localhost:11434  # optional, defaults to localhost
 
 Example input file (workflows/my_task.txt):
     app: WSO2 Integrator
@@ -19,20 +24,22 @@ import re
 from pathlib import Path
 from typing import Any
 
-_client = None
+from dotenv import load_dotenv
+
+load_dotenv()
+
+_gemini_client = None
 
 
-def _get_client():
-    global _client
-    if _client is None:
+def _get_gemini_client():
+    global _gemini_client
+    if _gemini_client is None:
         from google import genai
-        from dotenv import load_dotenv
-        load_dotenv()
         api_key = os.getenv("GEMINI_API_KEY")
         if not api_key:
             raise EnvironmentError("GEMINI_API_KEY not set in .env")
-        _client = genai.Client(api_key=api_key)
-    return _client
+        _gemini_client = genai.Client(api_key=api_key)
+    return _gemini_client
 
 
 _SYSTEM_PROMPT = """\
@@ -64,13 +71,78 @@ Each action must be one of these types:
 
 Rules:
 - Return ONLY a valid JSON array. No markdown fences, no explanation, no extra text.
+- ALWAYS use **open_app** (never shell) to launch or open an application, even if the user also says "maximize". The open_app action handles maximizing automatically.
 - For "click" and "type" actions, the "target" / "field_target" must be the exact visible text label the user would see on screen (button text, placeholder text, menu label).
+- For "type" actions, the "value" MUST be copied VERBATIM from the instructions. Never substitute, normalize, or infer a different value. If the user says 'enter foo', value must be "foo". If the user says 'enter bar', value must be "bar".
 - Interpret casual language: "hit", "tap", "press" (on a button) → click. "enter", "put", "fill in", "name it" → type. "launch", "start", "fire up", "open" → open_app.
 - If the user mentions an app name but no path, use the app_name and set app_path to "$HOME/Applications/{app_name}.app".
 - Break compound sentences into individual steps. "Click Create then type hello" → two actions.
 - Preserve the order of operations as the user described them.
 - If the user says "wait" or "pause", convert to a sleep shell command.
 """
+
+
+def _call_gemini(user_prompt: str) -> str:
+    """Send prompt to Gemini and return the raw response text."""
+    client = _get_gemini_client()
+    model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite")
+    print(f"[nl_parser] Sending instructions to Gemini ({model})...")
+
+    response = client.models.generate_content(
+        model=model,
+        contents=[
+            {"role": "user", "parts": [{"text": _SYSTEM_PROMPT + "\n\n" + user_prompt}]},
+        ],
+    )
+    return response.text.strip()
+
+
+def _call_ollama(user_prompt: str) -> str:
+    """Send prompt to a local Ollama model and return the raw response text."""
+    import requests
+
+    host = os.getenv("OLLAMA_HOST", "http://localhost:11434")
+    model = os.getenv("OLLAMA_MODEL", "llama3.1")
+    print(f"[nl_parser] Sending instructions to Ollama ({model})...")
+
+    payload = {
+        "model": model,
+        "stream": True,
+        "think": False,
+        "messages": [
+            {"role": "system", "content": _SYSTEM_PROMPT},
+            {"role": "user", "content": user_prompt},
+        ],
+    }
+
+    chunks = []
+    with requests.post(
+        f"{host}/api/chat",
+        json=payload,
+        stream=True,
+        timeout=(30, None),   # (connect_timeout, read_timeout=no limit)
+    ) as resp:
+        resp.raise_for_status()
+        for line in resp.iter_lines():
+            if not line:
+                continue
+            data = json.loads(line)
+            chunk = data.get("message", {}).get("content", "")
+            if chunk:
+                chunks.append(chunk)
+            if data.get("done"):
+                break
+
+    return "".join(chunks).strip()
+
+
+def _call_llm(user_prompt: str) -> str:
+    """Route to the configured LLM provider."""
+    provider = os.getenv("LLM_PROVIDER", "gemini").lower()
+    if provider == "ollama":
+        return _call_ollama(user_prompt)
+    else:
+        return _call_gemini(user_prompt)
 
 
 def _extract_metadata(text: str) -> tuple[dict[str, str], str]:
@@ -124,6 +196,106 @@ def _make_open_and_maximize(app_name: str, app_path: str) -> list[dict]:
     ]
 
 
+def _parse_markdown_actions(raw: str) -> list[dict] | None:
+    """
+    Fallback: parse qwen's markdown-formatted response into action dicts.
+    Handles numbered lists where each item describes an action.
+    Returns None if it can't extract anything useful.
+    """
+    actions = []
+
+    # Split on numbered list items: "1. ...", "2. ...", etc.
+    items = re.split(r'\n?\d+\.\s+', raw.strip())
+    items = [i.strip() for i in items if i.strip()]
+
+    for item in items:
+        # Normalize the item: lowercase first word for matching
+        low = item.lower()
+
+        # Detect action type from keywords
+        if re.search(r'\bopen[_\s]app\b|launch|open the app|start the app', low):
+            # Try to extract app_name from item
+            m = re.search(r'(?:open|launch|start)\s+(?:the\s+)?(.+?)(?:\s+app|\s+application)?(?:\s*[-–:]|$)', item, re.IGNORECASE)
+            app_name = m.group(1).strip() if m else ""
+            actions.append({"action": "open_app", "app_name": app_name, "app_path": f"$HOME/Applications/{app_name}.app"})
+
+        elif re.search(r'\bclick\b|\btap\b|\bpress\b(?!\s+(?:command|ctrl|shift|alt|cmd))', low):
+            # Extract quoted target or last meaningful noun phrase
+            m = re.search(r'["\u201c](.+?)["\u201d]', item)
+            if not m:
+                m = re.search(r'(?:click|tap|press)\s+(?:the\s+|on\s+)?(.+?)(?:\s+button|\s+link|\s*$)', item, re.IGNORECASE)
+            target = m.group(1).strip() if m else item[:40]
+            actions.append({"action": "click", "target": target, "timeout": 10})
+
+        elif re.search(r'\btype\b|\benter\b|\bfill\b|\binput\b', low):
+            # Extract value (quoted preferred) and field
+            val_m = re.search(r'["\u201c](.+?)["\u201d]', item)
+            value = val_m.group(1) if val_m else ""
+            field_m = re.search(r'(?:in|into|the)\s+(?:the\s+)?(.+?)(?:\s+field|\s+box|\s+input)?(?:\s*$)', item, re.IGNORECASE)
+            field = field_m.group(1).strip() if field_m else "field"
+            if value:
+                actions.append({"action": "type", "field_target": field, "value": value, "timeout": 10})
+
+        elif re.search(r'\bpress\b.+(?:command|ctrl|shift|alt|cmd)', low) or re.search(r'\bhotkey\b|\bshortcut\b', low):
+            # Extract key names
+            key_map = {"command": "command", "cmd": "command", "ctrl": "ctrl", "control": "ctrl",
+                       "shift": "shift", "alt": "alt", "option": "alt",
+                       "return": "return", "enter": "return", "tab": "tab",
+                       "g": "g", "a": "a", "c": "c", "v": "v", "x": "x", "z": "z"}
+            keys = [key_map[w] for w in re.findall(r'\b([a-zA-Z]+)\b', low) if w in key_map]
+            if keys:
+                actions.append({"action": "hotkey", "keys": keys, "wait": 1})
+
+    return actions if actions else None
+
+
+def _extract_type_values(instructions: str) -> list[str]:
+    """
+    Pull typed values directly from the instruction text, line by line.
+
+    Matches patterns like:
+        enter Test
+        type hello world
+        fill in my-project
+        name it foo
+        put bar
+    """
+    patterns = [
+        r'(?:enter|type|fill\s+in|name\s+it|put)\s+["\'](.+?)["\']',  # quoted
+        r'(?:enter|type|fill\s+in|name\s+it|put)\s+(\S+(?:\s+\S+)*?)(?:\s*[.,;]|\s*$)',  # unquoted
+    ]
+    values = []
+    for line in instructions.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        for pat in patterns:
+            m = re.search(pat, line, re.IGNORECASE)
+            if m:
+                val = m.group(1).strip().rstrip('.,;')
+                if val and val.lower() not in ('the', 'a', 'an', 'it', 'this', 'that'):
+                    values.append(val)
+                break  # one value per line
+    return values
+
+
+def _override_type_values(actions: list[dict], instructions: str) -> None:
+    """
+    Replace LLM-parsed 'value' fields in type actions with values
+    extracted directly from the instruction text.
+    """
+    file_values = _extract_type_values(instructions)
+    type_actions = [a for a in actions if a.get("action") == "type"]
+
+    for i, action in enumerate(type_actions):
+        if i < len(file_values):
+            old = action.get("value", "")
+            new = file_values[i]
+            if old != new:
+                print(f"[nl_parser] Override type value: '{old}' → '{new}' (from file)")
+                action["value"] = new
+
+
 def parse_file(filepath: str | Path) -> list[dict[str, Any]]:
     """
     Parse a plain text instruction file into action dicts.
@@ -131,22 +303,38 @@ def parse_file(filepath: str | Path) -> list[dict[str, Any]]:
     The file can optionally start with metadata lines (app:, app_path:),
     followed by free-form natural language instructions.
     """
+    actions, _ = parse_file_with_meta(filepath)
+    return actions
+
+
+def parse_file_with_meta(filepath: str | Path) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """
+    Parse a plain text instruction file into (actions, metadata).
+
+    Returns (actions, metadata_dict) where metadata has 'app' and 'app_path' keys.
+    """
     filepath = Path(filepath)
     content = filepath.read_text()
-    return parse_text(content)
+    return parse_text_with_meta(content)
 
 
 def parse_text(content: str) -> list[dict[str, Any]]:
     """
     Parse a plain text string of instructions into action dicts.
     """
+    actions, _ = parse_text_with_meta(content)
+    return actions
+
+
+def parse_text_with_meta(content: str) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """
+    Parse a plain text string of instructions into (actions, metadata).
+    """
     meta, instructions = _extract_metadata(content)
 
     if not instructions.strip():
         print("[nl_parser] No instructions found in input.")
-        return []
-
-    client = _get_client()
+        return [], meta
 
     # Build context from metadata
     context_parts = []
@@ -158,16 +346,8 @@ def parse_text(content: str) -> list[dict[str, Any]]:
     context = "\n".join(context_parts)
     user_prompt = f"{context}\n\nInstructions:\n{instructions}" if context else instructions
 
-    print(f"[nl_parser] Sending instructions to Gemini...")
-
-    response = client.models.generate_content(
-        model="gemini-2.5-flash",
-        contents=[
-            {"role": "user", "parts": [{"text": _SYSTEM_PROMPT + "\n\n" + user_prompt}]},
-        ],
-    )
-
-    raw = response.text.strip()
+    print(f"[nl_parser] Instructions from file:\n{instructions}\n")
+    raw = _call_llm(user_prompt)
 
     # Strip markdown code fences if present
     if raw.startswith("```"):
@@ -181,11 +361,41 @@ def parse_text(content: str) -> list[dict[str, Any]]:
     except json.JSONDecodeError as e:
         print(f"[nl_parser] Failed to parse LLM response as JSON: {e}")
         print(f"[nl_parser] Raw response:\n{raw[:500]}")
-        return []
+        # Try markdown fallback
+        fallback = _parse_markdown_actions(raw)
+        if fallback:
+            print(f"[nl_parser] Markdown fallback parsed {len(fallback)} actions")
+            actions = fallback
+        else:
+            return [], meta
 
     if not isinstance(actions, list):
-        print(f"[nl_parser] Expected a JSON array, got {type(actions).__name__}")
-        return []
+        if isinstance(actions, dict):
+            # Single action dict — wrap it
+            if "action" in actions:
+                actions = [actions]
+            else:
+                # Wrapped array — try common keys
+                for key in ("actions", "steps", "result", "items", "workflow"):
+                    if key in actions and isinstance(actions[key], list):
+                        actions = actions[key]
+                        break
+                else:
+                    # Last resort: grab the first list value in the dict
+                    for v in actions.values():
+                        if isinstance(v, list):
+                            actions = v
+                            break
+                    else:
+                        print(f"[nl_parser] Expected a JSON array, got dict with keys: {list(actions.keys())}")
+                        return [], meta
+        else:
+            print(f"[nl_parser] Expected a JSON array, got {type(actions).__name__}")
+            return [], meta
+
+    # Post-process: override LLM "type" values with values extracted
+    # directly from the instructions, so txt file edits always take effect.
+    _override_type_values(actions, instructions)
 
     # Post-process: expand open_app into shell commands
     expanded = []
@@ -212,4 +422,4 @@ def parse_text(content: str) -> list[dict[str, Any]]:
         elif a["action"] == "shell":
             print(f"  {i}. Run: {a.get('command', '')[:60]}")
 
-    return expanded
+    return expanded, meta
