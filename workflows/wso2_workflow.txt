@@ -9,3 +9,9 @@ Click wso2mi.
 Click workspace.
 Click Open to confirm the directory.
 Click the Create Integration button to initialize your integration project.
+In WSO2 Integrator: BI design view, click Add Artifact.
+Select Automation from the Constructs menu.
+Click Create to create an automation. This directs you to the automation diagram view.
+Click + after the Start node to open the node panel.
+Select Call Function and select println.
+Click + Add Another Value, type "Hello World" and click Save.

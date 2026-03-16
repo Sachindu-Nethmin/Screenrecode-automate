@@ -1,5 +1,5 @@
 """
-detector.py — UI element detection via EasyOCR (primary) + Gemini Vision (fallback).
+detector.py — UI element detection via EasyOCR (primary) + Groq Vision (fallback).
 """
 from __future__ import annotations
 
@@ -141,24 +141,24 @@ def _find_multi_word(results, target_words: list[str]) -> tuple[Optional[list], 
     return None, 0.0
 
 
-# ── Gemini Vision (fallback for non-text / icon elements) ──────────────────
+# ── Groq Vision (fallback for non-text / icon elements) ────────────────────
 
-_gemini_client = None
+_groq_client = None
 
 
-def _get_gemini_client():
-    global _gemini_client
-    if _gemini_client is None:
-        from google import genai
-        api_key = os.getenv("GEMINI_API_KEY")
+def _get_groq_client():
+    global _groq_client
+    if _groq_client is None:
+        from groq import Groq
+        api_key = os.getenv("GROQ_API_KEY")
         if not api_key:
-            raise EnvironmentError("GEMINI_API_KEY not set in .env")
-        _gemini_client = genai.Client(api_key=api_key)
-    return _gemini_client
+            raise EnvironmentError("GROQ_API_KEY not set in .env")
+        _groq_client = Groq(api_key=api_key)
+    return _groq_client
 
 
-def find_by_gemini(screenshot: Image.Image, target: str) -> Optional[DetectionResult]:
-    """Ask Gemini Vision to locate the element. Returns logical-pixel coords."""
+def find_by_groq(screenshot: Image.Image, target: str) -> Optional[DetectionResult]:
+    """Ask Groq Vision to locate the element. Returns logical-pixel coords."""
     import base64
 
     scale = _get_scale_factor(screenshot)
@@ -167,8 +167,8 @@ def find_by_gemini(screenshot: Image.Image, target: str) -> Optional[DetectionRe
     screenshot.save(buf, format="PNG")
     image_b64 = base64.b64encode(buf.getvalue()).decode()
 
-    model = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
-    print(f"[detector] Sending screenshot to Gemini ({model})...")
+    model = os.getenv("GROQ_VISION_MODEL", "meta-llama/llama-4-scout-17b-16e-instruct")
+    print(f"[detector] Sending screenshot to Groq ({model})...")
 
     prompt = (
         f"Look at this screenshot. Find the UI element labeled '{target}'. "
@@ -178,17 +178,23 @@ def find_by_gemini(screenshot: Image.Image, target: str) -> Optional[DetectionRe
     )
 
     try:
-        client = _get_gemini_client()
-        response = client.models.generate_content(
+        client = _get_groq_client()
+        response = client.chat.completions.create(
             model=model,
-            contents=[
-                {"role": "user", "parts": [
-                    {"inline_data": {"mime_type": "image/png", "data": image_b64}},
-                    {"text": prompt},
-                ]},
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": f"data:image/png;base64,{image_b64}"},
+                        },
+                        {"type": "text", "text": prompt},
+                    ],
+                }
             ],
         )
-        text = response.text.strip()
+        text = response.choices[0].message.content.strip()
         if not text or text == "NOT_FOUND":
             return None
         parts = text.split(",")
@@ -198,23 +204,23 @@ def find_by_gemini(screenshot: Image.Image, target: str) -> Optional[DetectionRe
         px_y = int(parts[1].strip())
         cx = int(px_x / scale)
         cy = int(px_y / scale)
-        print(f"[detector] Gemini found '{target}' at ({cx}, {cy})")
-        return DetectionResult(center=(cx, cy), confidence=0.85, method="gemini")
+        print(f"[detector] Groq found '{target}' at ({cx}, {cy})")
+        return DetectionResult(center=(cx, cy), confidence=0.85, method="groq")
     except Exception as e:
-        print(f"[detector] Gemini vision error: {e}")
+        print(f"[detector] Groq vision error: {e}")
         return None
 
 
-# ── Public API: OCR first, Gemini Vision fallback ──────────────────────────
+# ── Public API: OCR first, Groq Vision fallback ─────────────────────────────
 
 def find(screenshot: Image.Image, target: str) -> Optional[DetectionResult]:
     """
     Find a UI element on screen.
-    Strategy: try EasyOCR first (accurate, local, free), fall back to Gemini Vision.
+    Strategy: try EasyOCR first (accurate, local, free), fall back to Groq Vision.
     """
     result = find_by_ocr(screenshot, target)
     if result is not None:
         return result
 
-    print(f"[detector] OCR miss, trying Gemini vision for '{target}'...")
-    return find_by_gemini(screenshot, target)
+    print(f"[detector] OCR miss, trying Groq vision for '{target}'...")
+    return find_by_groq(screenshot, target)

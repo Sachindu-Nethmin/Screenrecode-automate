@@ -11,6 +11,15 @@ from pathlib import Path
 
 RECORDINGS_DIR = Path(__file__).parent.parent / "output" / "recordings"
 FPS = 10
+
+_output_dir: Path = RECORDINGS_DIR
+
+
+def set_output_dir(path: str | Path) -> None:
+    global _output_dir
+    _output_dir = Path(path)
+
+
 WIDTH = 1280  # GIF output width; height auto-scales
 
 
@@ -65,13 +74,14 @@ class StepRecorder:
         self._proc: subprocess.Popen | None = None
         self._gif_path: Path | None = None
 
-    def start(self, step_name: str) -> None:
+    def start(self, step_name: str, output_dir: Path | None = None) -> None:
         """Begin recording screen to a GIF for this step."""
         if self._proc is not None:
             raise RuntimeError("Recorder already running — call stop() first")
 
-        RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
-        self._gif_path = RECORDINGS_DIR / f"{step_name}.gif"
+        out = Path(output_dir) if output_dir is not None else _output_dir
+        out.mkdir(parents=True, exist_ok=True)
+        self._gif_path = out / f"{step_name}.gif"
 
         vf = (
             f"fps={FPS},"
@@ -140,8 +150,8 @@ class StepRecorder:
 _recorder = StepRecorder()
 
 
-def start(step_name: str) -> None:
-    _recorder.start(step_name)
+def start(step_name: str, output_dir: Path | None = None) -> None:
+    _recorder.start(step_name, output_dir=output_dir)
 
 
 def stop() -> Path:
