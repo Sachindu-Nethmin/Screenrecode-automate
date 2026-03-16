@@ -10,6 +10,7 @@ dependencies = [
     "pyobjc-framework-Quartz>=10.3.1",
     "pyobjc-core>=10.3.1",
     "google-genai>=1.66.0",
+    "groq>=0.13.0",
     "easyocr>=1.7.1",
     "numpy>=1.26.0",
     "opencv-python-headless>=4.8.0",

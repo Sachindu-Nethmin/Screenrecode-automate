@@ -1,9 +1,11 @@
 """
 nl_parser.py — Convert a plain text instruction file into structured
-action dicts using an LLM (Gemini or local Ollama).
+action dicts using an LLM (Gemini, Groq, or local Ollama).
 
 Configure via .env:
-    LLM_PROVIDER=ollama          # "gemini" (default) or "ollama"
+    LLM_PROVIDER=groq            # "gemini" (default), "groq", or "ollama"
+    GROQ_API_KEY=your_key        # required for Groq
+    GROQ_MODEL=llama-3.3-70b-versatile  # optional, defaults to llama-3.3-70b-versatile
     OLLAMA_MODEL=llama3.1        # any model you have pulled
     OLLAMA_HOST=http://localhost:11434  # optional, defaults to localhost
 
@@ -97,6 +99,28 @@ def _call_gemini(user_prompt: str) -> str:
     return response.text.strip()
 
 
+def _call_groq(user_prompt: str) -> str:
+    """Send prompt to Groq and return the raw response text."""
+    from groq import Groq
+
+    api_key = os.getenv("GROQ_API_KEY")
+    if not api_key:
+        raise EnvironmentError("GROQ_API_KEY not set in .env")
+
+    model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+    print(f"[nl_parser] Sending instructions to Groq ({model})...")
+
+    client = Groq(api_key=api_key)
+    response = client.chat.completions.create(
+        model=model,
+        messages=[
+            {"role": "system", "content": _SYSTEM_PROMPT},
+            {"role": "user", "content": user_prompt},
+        ],
+    )
+    return response.choices[0].message.content.strip()
+
+
 def _call_ollama(user_prompt: str) -> str:
     """Send prompt to a local Ollama model and return the raw response text."""
     import requests
@@ -139,7 +163,9 @@ def _call_ollama(user_prompt: str) -> str:
 def _call_llm(user_prompt: str) -> str:
     """Route to the configured LLM provider."""
     provider = os.getenv("LLM_PROVIDER", "gemini").lower()
-    if provider == "ollama":
+    if provider == "groq":
+        return _call_groq(user_prompt)
+    elif provider == "ollama":
         return _call_ollama(user_prompt)
     else:
         return _call_gemini(user_prompt)
